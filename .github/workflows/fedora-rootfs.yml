@@ -118,6 +118,30 @@ jobs:
           path: preview-rpms
           persist-credentials: false
 
+      - name: Patch caihong-qbootctl with upstream PR #23 slot GUID fix
+        run: |
+          set -euo pipefail
+          cp packaging/qbootctl/0001-bootctrl-give-active-type-guids-to-activated-slot.patch \
+            preview-rpms/SOURCES/
+          python3 - <<'PY'
+          from pathlib import Path
+          spec = Path("preview-rpms/SPECS/caihong-qbootctl.spec")
+          text = spec.read_text()
+          text = text.replace("Release:        100.caihong%{?dist}", "Release:        101.caihong%{?dist}", 1)
+          text = text.replace(
+              "BuildRequires:  gcc\n",
+              "BuildRequires:  gcc\nBuildRequires:  patch\nPatch0:         0001-bootctrl-give-active-type-guids-to-activated-slot.patch\n",
+              1,
+          )
+          text = text.replace(
+              "%setup -q -n %{source_name}\n",
+              "%setup -q -n %{source_name}\n%patch -P0 -p1\n",
+              1,
+          )
+          assert "Patch0:" in text and "%patch -P0 -p1" in text and "101.caihong" in text
+          spec.write_text(text)
+          PY
+
       - name: Build preview RPMs in Fedora 45 ARM64 container
         run: |
           mkdir -p preview-rpm-output
@@ -130,7 +154,8 @@ jobs:
       - name: Build Fedora 45 KDE rootfs from isolated local RPMs
         run: |
           test -s release/KERNEL_RELEASE
-          sudo -E env FORCE=1 SELINUX_MODE="${{ inputs.selinux_mode || 'permissive' }}" \
+          sudo -E env FORCE=1 INCLUDE_DENIAL=0 TARGET_USER=way \
+            SELINUX_MODE="${{ inputs.selinux_mode || 'permissive' }}" \
             MODULE_TREE="$PWD/modules-current" RELEASE_DIR="$PWD/release" \
             ROOTFS_SOURCE_COMMIT="$(git rev-parse HEAD)" \
             RPM_SOURCE_COMMIT="$(git -C preview-rpms rev-parse HEAD)" \
@@ -143,7 +168,7 @@ jobs:
           kernel_release=$(cat release/KERNEL_RELEASE)
           rootfs="release/caihong-fedora-rootfs-${kernel_release}.ext4.sparse.img"
           boot="release/caihong-boot-linux-${kernel_release}.img"
-          test -f "$rootfs" -a -f "$boot"
+          test -f "$rootfs" -a -f "$boot" -a -f release/caihong-fedora45-home-seed.tar.zst
           file "$rootfs" "$boot"
           python3 - "$rootfs" release/caihong-rootfs-build-info <<'PY'
           import struct, sys
@@ -158,7 +183,9 @@ jobs:
           PY
           cat release/caihong-rootfs-build-info
           sha256sum "$rootfs" "$boot" \
-            "release/caihong-boot-userdata-${kernel_release}.img" release/caihong-rootfs-build-info \
+            "release/caihong-boot-userdata-${kernel_release}.img" \
+            release/caihong-fedora45-home-seed.tar.zst \
+            release/caihong-rootfs-build-info \
             > release/SHA256SUMS.fedora
           cat release/SHA256SUMS.fedora
 
@@ -168,6 +195,7 @@ jobs:
           name: caihong-fedora45-kde-preview-${{ github.run_id }}
           path: |
             release/caihong-fedora-rootfs-*.ext4.sparse.img
+            release/caihong-fedora45-home-seed.tar.zst
             release/caihong-boot-*.img
             release/caihong-boot-*.img.json
             release/caihong-kernel-payload-*.tar.zst

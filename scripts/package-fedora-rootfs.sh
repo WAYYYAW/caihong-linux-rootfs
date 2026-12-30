@@ -34,7 +34,9 @@ selinux_mode=${SELINUX_MODE:-permissive}
 image_min_free_mib=${IMAGE_MIN_FREE_MIB:-2048}
 image_slack_percent=${IMAGE_SLACK_PERCENT:-25}
 sparse_image=${SPARSE_IMAGE:-1}
-include_denial=${INCLUDE_DENIAL:-1}
+include_denial=${INCLUDE_DENIAL:-0}
+target_user=${TARGET_USER:-way}
+target_password=${TARGET_PASSWORD:-way}
 force=${FORCE:-0}
 
 fail() { echo "package-fedora-rootfs: $*" >&2; exit 1; }
@@ -219,6 +221,7 @@ chroot "$rootfs" "${chroot_env[@]}" dnf5 -y install --setopt=install_weak_deps=F
 	dnf5-plugins selinux-policy-targeted policycoreutils policycoreutils-python-utils \
 	NetworkManager bluez bluez-tools dnsmasq e2fsprogs hostapd iio-sensor-proxy \
 	libqmi libqrtr-glib protobuf-c openssh-server alsa-utils python3-gobject \
+	btrfs-progs google-noto-sans-cjk-vf-fonts \
 	fcitx5 fcitx5-chinese-addons fcitx5-qt fcitx5-gtk konsole plasma-login-manager plasma-keyboard plasma-setup plasma-desktop
 
 # Enable Copr before any libcamera package enters the image, so the solver
@@ -427,14 +430,44 @@ done
 systemctl --root="$rootfs" disable caihong-grow-rootfs.service
 systemctl --root="$rootfs" mask caihong-grow-rootfs.service
 rm -f "$rootfs/var/lib/caihong-rootfs-grown"
-systemctl --root="$rootfs" disable gdm.service sddm.service tuned.service tuned-ppd.service caihong-hotspot.service caihong-adbd.service caihong-autocharge.service caihong-kernel-install.service 2>/dev/null || true
+systemctl --root="$rootfs" disable gdm.service sddm.service tuned.service tuned-ppd.service caihong-hotspot.service caihong-adbd.service caihong-autocharge.service caihong-kernel-install.service plasma-setup.service 2>/dev/null || true
 systemctl --root="$rootfs" enable --force plasmalogin.service
 systemctl --root="$rootfs" set-default graphical.target
+
+echo "configuring default user ($target_user), Plasma Login autologin, and Btrfs /home"
+user_groups=()
+for grp in wheel video audio input render; do
+	if chroot "$rootfs" getent group "$grp" >/dev/null 2>&1; then
+		user_groups+=("$grp")
+	fi
+done
+if ! chroot "$rootfs" id "$target_user" >/dev/null 2>&1; then
+	group_arg=$(IFS=,; printf '%s' "${user_groups[*]}")
+	chroot "$rootfs" "${chroot_env[@]}" useradd -m -d "/home/$target_user" -s /bin/bash -G "$group_arg" "$target_user"
+fi
+printf '%s:%s\n' "$target_user" "$target_password" | chroot "$rootfs" "${chroot_env[@]}" chpasswd
+install -d -m 0755 "$rootfs/etc/plasmalogin.conf.d"
+cat > "$rootfs/etc/plasmalogin.conf.d/10-autologin.conf" <<EOF
+[Autologin]
+Relogin=false
+Session=plasma.desktop
+User=$target_user
+EOF
 cat > "$rootfs/etc/fstab" <<'EOF'
 LABEL=linux / ext4 rw,noatime,x-systemd.growfs 0 1
+LABEL=linux-home /home btrfs rw,noatime,compress=zstd:1 0 2
 EOF
 printf 'caihong\n' > "$rootfs/etc/hostname"
 printf 'LANG=en_US.UTF-8\n' > "$rootfs/etc/locale.conf"
+
+# Export /home/<user> skeleton separately so the PC can seed the Btrfs
+# linux-home partition and keep /home an empty mountpoint inside ext4 /.
+if [[ -d "$rootfs/home/$target_user" ]]; then
+	tar --acls --xattrs --numeric-owner -C "$rootfs/home" -cf - "$target_user" | zstd -T0 -10 -f -o "$release_dir/caihong-fedora45-home-seed.tar.zst"
+	rm -rf -- "$rootfs/home/$target_user"
+fi
+# Ensure /home contains no leftover entries under the future Btrfs mount.
+find "$rootfs/home" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 
 rm -f -- "$rootfs/etc/resolv.conf"
 if (( resolver_saved )); then cp -a --no-dereference "$work_dir/resolv.conf.original" "$rootfs/etc/resolv.conf"; fi

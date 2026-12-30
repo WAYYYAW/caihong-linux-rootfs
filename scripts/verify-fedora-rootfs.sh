@@ -17,6 +17,13 @@ grep -qx 'SELINUXTYPE=targeted' "$target/etc/selinux/config" 2>/dev/null || { ec
 grep -Eq '^SELINUX=(permissive|enforcing)$' "$target/etc/selinux/config" 2>/dev/null || { echo "invalid SELinux mode" >&2; failed=1; }
 grep -qx 'distribution=fedora' "$target/etc/caihong-rootfs-build-info" 2>/dev/null || { echo "missing Fedora build metadata" >&2; failed=1; }
 grep -qx 'LABEL=linux / ext4 rw,noatime,x-systemd.growfs 0 1' "$target/etc/fstab" 2>/dev/null || { echo "root filesystem fstab entry is not configured for LABEL=linux" >&2; failed=1; }
+grep -qx 'LABEL=linux-home /home btrfs rw,noatime,compress=zstd:1 0 2' "$target/etc/fstab" 2>/dev/null || { echo "home filesystem fstab entry is not configured for LABEL=linux-home btrfs" >&2; failed=1; }
+if [[ -n $(find "$target/home" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
+	echo "/home is not empty inside the ext4 root image" >&2
+	failed=1
+fi
+grep -qx 'User=way' "$target/etc/plasmalogin.conf.d/10-autologin.conf" 2>/dev/null || { echo "plasmalogin autologin user missing" >&2; failed=1; }
+grep -qx 'Session=plasma.desktop' "$target/etc/plasmalogin.conf.d/10-autologin.conf" 2>/dev/null || { echo "plasmalogin autologin session missing" >&2; failed=1; }
 for path in \
 	etc/selinux/config \
 	usr/lib64/dri/qcom_drv_video.so usr/lib64/dri/msm_drv_video.so \
@@ -98,9 +105,10 @@ rpm_target() { chroot "$target" /usr/bin/rpm "$@"; }
 if ! rpm_target -q rpm >/dev/null 2>&1; then
 	echo "cannot query target Fedora RPM database (run as root with AArch64 execution support)" >&2; failed=1
 else
-	for package in plasma-desktop plasma-workspace plasma-login-manager plasma-keyboard plasma-setup konsole fcitx5 fcitx5-chinese-addons ffmpeg-free libavcodec-freeworld libva-utils obs-studio; do
+	for package in plasma-desktop plasma-workspace plasma-login-manager plasma-keyboard plasma-setup konsole fcitx5 fcitx5-chinese-addons btrfs-progs google-noto-sans-cjk-vf-fonts ffmpeg-free libavcodec-freeworld libva-utils obs-studio; do
 		rpm_target -q "$package" >/dev/null 2>&1 || { echo "missing KDE package $package" >&2; failed=1; }
 	done
+	chroot "$target" /usr/bin/id way >/dev/null 2>&1 || { echo "missing user way" >&2; failed=1; }
 	if rpm_target -q gnome-shell >/dev/null 2>&1; then
         echo "GNOME desktop in fresh KDE image" >&2; failed=1
     fi
@@ -189,9 +197,9 @@ else
 			failed=1
 		fi
 	fi
-	for module in qcom-camss sc820cs sc1320cs qcom_camera_icp qcom-camera-icp-bps; do
+	for module in qcom-camss sc820cs sc1320cs qcom_camera_icp qcom-camera-icp-bps btrfs; do
 		if ! find "$module_dir" -type f -name "$module.ko" -print -quit | grep -q .; then
-			echo "missing Fedora camera module: $module" >&2
+			echo "missing Fedora module: $module" >&2
 			failed=1
 		fi
 	done
